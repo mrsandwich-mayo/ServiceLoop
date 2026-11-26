@@ -155,6 +155,7 @@ export default function AdminDashboardPage() {
   const [rejectionReasonInput, setRejectionReasonInput] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [actionSuccessMessage, setActionSuccessMessage] = useState<string | null>(null);
+  const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(null);
 
   // Load and subscribe to businesses across Firestore & Registered Accounts
   const loadBusinesses = async () => {
@@ -227,6 +228,13 @@ export default function AdminDashboardPage() {
             phone: data.phone || '',
             email: data.email || '',
             verificationStatus: data.verificationStatus || 'PENDING_VERIFICATION',
+            rejectionReason: data.rejectionReason ?? null,
+            reviewedBy: data.reviewedBy ?? null,
+            reviewedAt: data.reviewedAt?.toDate
+              ? data.reviewedAt.toDate().toISOString()
+              : typeof data.reviewedAt === 'string'
+              ? data.reviewedAt
+              : null,
             createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : new Date().toISOString(),
             updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate().toISOString() : new Date().toISOString(),
             source: 'firestore',
@@ -333,21 +341,25 @@ export default function AdminDashboardPage() {
   ) => {
     setActionLoading(true);
     setActionSuccessMessage(null);
+    setActionErrorMessage(null);
 
     const targetId = targetBiz.id || targetBiz.ownerId;
     const nowIso = new Date().toISOString();
     const reviewer = admin?.email || primaryAdminEmail;
+    const nextRejectionReason =
+      newStatus === 'REJECTED' ? reason?.trim() || 'Failed authenticity audit' : null;
 
     try {
-      // 1. Update in Firestore if accessible
-      try {
+      // 1. Update in Firestore for Firestore-backed records
+      if (targetBiz.source === 'firestore') {
         const docRef = doc(db, 'businesses', targetId);
         await updateDoc(docRef, {
           verificationStatus: newStatus,
+          rejectionReason: nextRejectionReason,
+          reviewedBy: reviewer,
+          reviewedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-      } catch (fsErr) {
-        console.warn('Firestore doc update notice (persisting locally):', fsErr);
       }
 
       // 2. Update local state
@@ -359,7 +371,7 @@ export default function AdminDashboardPage() {
               verificationStatus: newStatus,
               reviewedBy: reviewer,
               reviewedAt: nowIso,
-              rejectionReason: newStatus === 'REJECTED' ? reason || 'Failed authenticity audit' : null,
+              rejectionReason: nextRejectionReason,
               updatedAt: nowIso,
             };
           }
@@ -380,7 +392,7 @@ export default function AdminDashboardPage() {
                   business: {
                     ...acc.business,
                     verificationStatus: newStatus,
-                    rejectionReason: newStatus === 'REJECTED' ? reason || null : null,
+                    rejectionReason: nextRejectionReason,
                     updatedAt: nowIso,
                   },
                 };
@@ -396,6 +408,7 @@ export default function AdminDashboardPage() {
             const demoBiz = JSON.parse(demoBizRaw);
             if (demoBiz && (demoBiz.id === targetId || demoBiz.ownerId === targetId)) {
               demoBiz.verificationStatus = newStatus;
+              demoBiz.rejectionReason = nextRejectionReason;
               demoBiz.updatedAt = nowIso;
               localStorage.setItem('serviceloop_demo_business', JSON.stringify(demoBiz));
             }
@@ -405,7 +418,7 @@ export default function AdminDashboardPage() {
           localStorage.setItem(`serviceloop_registered_business_${targetId}`, JSON.stringify({
             ...targetBiz,
             verificationStatus: newStatus,
-            rejectionReason: newStatus === 'REJECTED' ? reason || null : null,
+            rejectionReason: nextRejectionReason,
             updatedAt: nowIso,
           }));
         } catch (e) {
@@ -420,7 +433,7 @@ export default function AdminDashboardPage() {
           verificationStatus: newStatus,
           reviewedBy: reviewer,
           reviewedAt: nowIso,
-          rejectionReason: newStatus === 'REJECTED' ? reason || null : null,
+          rejectionReason: nextRejectionReason,
         });
       }
 
@@ -436,8 +449,9 @@ export default function AdminDashboardPage() {
       setRejectModalBiz(null);
       setRejectionReasonInput('');
     } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update verification status in Firestore.';
       console.error('Failed to update verification status:', err);
-      alert('Failed to update status. Check administrator permissions.');
+      setActionErrorMessage(`Firestore update failed: ${msg}`);
     } finally {
       setActionLoading(false);
     }
@@ -517,7 +531,7 @@ export default function AdminDashboardPage() {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        {/* Banner Alert if Successful Action */}
+        {/* Banner Alert if Successful or Failed Action */}
         <AnimatePresence>
           {actionSuccessMessage && (
             <motion.div
@@ -533,6 +547,25 @@ export default function AdminDashboardPage() {
               <button 
                 onClick={() => setActionSuccessMessage(null)}
                 className="text-emerald-400 hover:text-emerald-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </motion.div>
+          )}
+          {actionErrorMessage && (
+            <motion.div
+              initial={{ opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              className="p-3.5 rounded-xl bg-rose-950/80 border border-rose-800/80 text-rose-300 text-xs flex items-center justify-between shadow-lg"
+            >
+              <div className="flex items-center gap-2.5">
+                <ShieldAlert className="w-4 h-4 text-rose-400 flex-shrink-0" />
+                <span className="font-medium">{actionErrorMessage}</span>
+              </div>
+              <button 
+                onClick={() => setActionErrorMessage(null)}
+                className="text-rose-400 hover:text-rose-200 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1012,6 +1045,12 @@ export default function AdminDashboardPage() {
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-rose-500 transition-all"
                 />
               </div>
+
+              {actionErrorMessage && (
+                <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-800/80 text-rose-300 text-xs">
+                  {actionErrorMessage}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
                 <button

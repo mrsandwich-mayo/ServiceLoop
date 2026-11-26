@@ -14,6 +14,7 @@ export interface Business {
     | 'VERIFIED'
     | 'REJECTED'
     | 'SUSPENDED';
+  rejectionReason?: string | null;
   createdAt: string;
   updatedAt: string;
 }

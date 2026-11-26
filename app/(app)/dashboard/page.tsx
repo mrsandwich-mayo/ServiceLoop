@@ -296,7 +296,7 @@ const DEMO_INVOICES: InvoiceItem[] = [
 ];
 
 export default function DashboardPage() {
-  const { user, signOut, business: authBusiness } = useAuth();
+  const { user, signOut, business: authBusiness, loading: authLoading } = useAuth();
 
   // State scoped strictly per user
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -320,6 +320,7 @@ export default function DashboardPage() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
   const [business, setBusiness] = useState<Business | null>(null);
+  const [businessLoading, setBusinessLoading] = useState(true);
 
   // Active view tab
   const [activeTab, setActiveTab] = useState<'overview' | 'clients' | 'services' | 'appointments' | 'followups' | 'tasks' | 'invoices' | 'settings'>('overview');
@@ -512,6 +513,11 @@ export default function DashboardPage() {
       return;
     }
 
+    const isExplicitDemoUser = user.isDemo && user.uid === 'demo_user_serviceloop';
+    if (!isExplicitDemoUser && business?.verificationStatus !== 'VERIFIED') {
+      return;
+    }
+
     const targetBizId = authBusiness?.id || business?.id || user.uid;
     if (!targetBizId) return;
 
@@ -624,48 +630,49 @@ export default function DashboardPage() {
       unsubApt();
       unsubFup();
     };
-  }, [user, authBusiness?.id, business?.id]);
+  }, [user, authBusiness?.id, business?.id, business?.verificationStatus]);
 
-  // Firestore Real-Time listener for business profile with local registration fallback
+  // Firestore Real-Time listener for business profile (no stale localStorage cache for real users)
   useEffect(() => {
-    if (!user || user.isDemo) return;
+    if (!user) return;
+
+    if (user.isDemo) {
+      queueMicrotask(() => {
+        setBusinessLoading(false);
+      });
+      return;
+    }
 
     let active = true;
+    const targetDocId = authBusiness?.id || user.uid;
 
-    // Check cached registered business profile asynchronously
     queueMicrotask(() => {
-      if (!active) return;
-      if (typeof window !== 'undefined') {
-        const cachedBiz = localStorage.getItem(`serviceloop_registered_business_${user.uid}`);
-        if (cachedBiz) {
-          try {
-            const data = JSON.parse(cachedBiz);
-            setBusiness(data);
-            setEditBizName(data.businessName || '');
-            setEditOwnerName(data.ownerName || '');
-            setEditPhone(data.phone || '');
-            setEditBizType(data.businessType || '');
-            setEditLocation(data.location || '');
-          } catch {}
-        }
-      }
+      if (active) setBusinessLoading(true);
     });
 
     const unsubscribe = onSnapshot(
-      doc(db, 'businesses', user.uid),
+      doc(db, 'businesses', targetDocId),
       (snapshot) => {
+        if (!active) return;
         if (snapshot.exists()) {
-          const data = snapshot.data() as Business;
+          const data = {
+            id: snapshot.id,
+            ...(snapshot.data() as Omit<Business, 'id'>),
+          } as Business;
           setBusiness(data);
           setEditBizName(data.businessName || '');
           setEditOwnerName(data.ownerName || '');
           setEditPhone(data.phone || '');
           setEditBizType(data.businessType || '');
           setEditLocation(data.location || '');
+        } else {
+          setBusiness(null);
         }
+        setBusinessLoading(false);
       },
       (error) => {
-        console.warn(`Firestore business listener notice for businesses/${user.uid}:`, error);
+        console.warn(`Firestore business listener notice for businesses/${targetDocId}:`, error);
+        if (active) setBusinessLoading(false);
       }
     );
 
@@ -673,7 +680,7 @@ export default function DashboardPage() {
       active = false;
       unsubscribe();
     };
-  }, [user]);
+  }, [user, authBusiness?.id]);
 
   // Persist non-Firestore mock data (tasks, invoices)
   const persistCRMData = (
@@ -1110,6 +1117,39 @@ export default function DashboardPage() {
     }
   };
 
+  const triggerFollowupSuggestionIfEligible = (apt: WithDocId<APPOINTMENT>) => {
+    const linkedService = services.find((s) => s.id === apt.serviceId);
+    const linkedCustomer = customers.find((c) => c.id === apt.customerId);
+    const interval = linkedService?.typicalIntervalDays;
+
+    if (typeof interval === 'number' && interval > 0) {
+      // Prevent duplicate follow-up
+      const alreadyScheduled = followups.some(
+        (f) => f.appointmentId === apt.id && f.status !== 'CANCELLED'
+      );
+
+      if (!alreadyScheduled) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(apt.appointmentDate || '');
+        const targetDate = match
+          ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+          : new Date();
+        targetDate.setDate(targetDate.getDate() + interval);
+        const year = targetDate.getFullYear();
+        const month = String(targetDate.getMonth() + 1).padStart(2, '0');
+        const day = String(targetDate.getDate()).padStart(2, '0');
+        const suggestedDateStr = `${year}-${month}-${day}`;
+
+        setSuggestedFollowup({
+          appointment: apt,
+          customerName: linkedCustomer?.name || 'Client',
+          serviceName: linkedService?.serviceName || 'Service',
+          intervalDays: interval,
+          suggestedDate: suggestedDateStr,
+        });
+      }
+    }
+  };
+
   const handleEditAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !editingAppointment) return;
@@ -1126,26 +1166,27 @@ export default function DashboardPage() {
       return;
     }
 
+    const updatedApt: WithDocId<APPOINTMENT> = {
+      ...editingAppointment,
+      customerId: aptCustomerId,
+      serviceId: aptServiceId,
+      appointmentDate: aptDate.trim(),
+      appointmentTime: aptTime.trim(),
+      endTime: aptEndTime.trim() || null,
+      status: aptStatus,
+      notes: aptNotes.trim() || null,
+      updatedAt: Timestamp.now(),
+    };
+
     if (user.isDemo) {
       setAppointments((prev) =>
-        prev.map((a) =>
-          a.id === editingAppointment.id
-            ? {
-                ...a,
-                customerId: aptCustomerId,
-                serviceId: aptServiceId,
-                appointmentDate: aptDate.trim(),
-                appointmentTime: aptTime.trim(),
-                endTime: aptEndTime.trim() || null,
-                status: aptStatus,
-                notes: aptNotes.trim() || null,
-                updatedAt: Timestamp.now(),
-              }
-            : a
-        )
+        prev.map((a) => (a.id === editingAppointment.id ? updatedApt : a))
       );
       resetAppointmentForm();
       setModalType(null);
+      if (aptStatus === 'COMPLETED') {
+        triggerFollowupSuggestionIfEligible(updatedApt);
+      }
       return;
     }
 
@@ -1163,6 +1204,9 @@ export default function DashboardPage() {
       });
       resetAppointmentForm();
       setModalType(null);
+      if (aptStatus === 'COMPLETED') {
+        triggerFollowupSuggestionIfEligible(updatedApt);
+      }
     } catch (err: unknown) {
       console.error('Failed to update appointment:', err);
       setAptModalError(err instanceof Error ? err.message : 'Failed to update appointment in Firestore.');
@@ -1193,31 +1237,7 @@ export default function DashboardPage() {
 
     // Follow-up suggestion trigger on COMPLETED
     if (newStatus === 'COMPLETED') {
-      const linkedService = services.find((s) => s.id === apt.serviceId);
-      const linkedCustomer = customers.find((c) => c.id === apt.customerId);
-      const interval = linkedService?.typicalIntervalDays;
-
-      if (typeof interval === 'number' && interval > 0) {
-        // Prevent duplicate follow-up
-        const alreadyScheduled = followups.some(
-          (f) => f.appointmentId === apt.id && f.status !== 'CANCELLED'
-        );
-
-        if (!alreadyScheduled) {
-          const baseDate = apt.appointmentDate ? new Date(apt.appointmentDate) : new Date();
-          const targetDate = isNaN(baseDate.getTime()) ? new Date() : baseDate;
-          targetDate.setDate(targetDate.getDate() + interval);
-          const suggestedDateStr = targetDate.toISOString().split('T')[0];
-
-          setSuggestedFollowup({
-            appointment: apt,
-            customerName: linkedCustomer?.name || 'Client',
-            serviceName: linkedService?.serviceName || 'Service',
-            intervalDays: interval,
-            suggestedDate: suggestedDateStr,
-          });
-        }
-      }
+      triggerFollowupSuggestionIfEligible(apt);
     }
   };
 
@@ -1236,7 +1256,7 @@ export default function DashboardPage() {
   };
 
   const handleConfirmSuggestedFollowup = async () => {
-    if (!suggestedFollowup || !user) return;
+    if (!suggestedFollowup || !user || fupActionLoading) return;
     const targetBizId = authBusiness?.id || business?.id || user.uid;
 
     if (user.isDemo) {
@@ -1257,6 +1277,7 @@ export default function DashboardPage() {
     }
 
     try {
+      setFupActionLoading(true);
       await createFollowUp({
         businessId: targetBizId,
         customerId: suggestedFollowup.appointment.customerId,
@@ -1269,6 +1290,8 @@ export default function DashboardPage() {
     } catch (err) {
       console.error('Failed to schedule suggested follow-up:', err);
       alert('Failed to schedule suggested follow-up in Firestore.');
+    } finally {
+      setFupActionLoading(false);
     }
   };
 
@@ -1694,6 +1717,113 @@ export default function DashboardPage() {
   const ownerDisplayName = business?.ownerName || user?.displayName || 'Business Owner';
   const businessType = business?.businessType || (user?.isDemo ? 'Electrical & Facility Care' : 'Service Contractor');
   const locationDisplay = business?.location || (user?.isDemo ? 'Bengaluru, Karnataka' : 'India');
+
+  const isExplicitDemo = Boolean(user?.isDemo && user.uid === 'demo_user_serviceloop');
+
+  if (authLoading || !user || (!isExplicitDemo && businessLoading)) {
+    return (
+      <div className="min-h-screen bg-zinc-50 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-8 h-8 border-3 border-zinc-900 border-t-transparent rounded-full animate-spin" />
+          <p className="text-xs font-semibold text-zinc-600">Loading workspace...</p>
+        </div>
+      </div>
+    );
+  }
+
+  const verificationStatus = business?.verificationStatus || 'PENDING_VERIFICATION';
+
+  if (!isExplicitDemo && verificationStatus !== 'VERIFIED') {
+    const isRejected = verificationStatus === 'REJECTED';
+    const isSuspended = verificationStatus === 'SUSPENDED';
+
+    return (
+      <div className="min-h-screen bg-zinc-50/80 text-zinc-900 flex items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-zinc-200 shadow-sm p-6 sm:p-8 text-center space-y-5">
+          <div className="flex justify-center">
+            <Logo href="/" size="sm" />
+          </div>
+
+          <div
+            className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center border ${
+              isSuspended
+                ? 'bg-zinc-100 text-zinc-700 border-zinc-300'
+                : isRejected
+                ? 'bg-rose-50 text-rose-600 border-rose-200'
+                : 'bg-amber-50 text-amber-600 border-amber-200'
+            }`}
+          >
+            {isSuspended ? (
+              <ShieldCheck className="w-6 h-6" />
+            ) : isRejected ? (
+              <AlertCircle className="w-6 h-6" />
+            ) : (
+              <Clock className="w-6 h-6" />
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-xl font-extrabold text-zinc-950 tracking-tight">
+              {isSuspended
+                ? 'Account suspended'
+                : isRejected
+                ? 'Verification rejected'
+                : 'Awaiting admin approval'}
+            </h1>
+
+            {!isSuspended && (
+              <p className="text-sm font-semibold text-zinc-800">
+                {businessDisplayName}
+              </p>
+            )}
+
+            {!isSuspended && (
+              <div>
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${
+                    isRejected
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {verificationStatus}
+                </span>
+              </div>
+            )}
+
+            <p className="text-xs text-zinc-500 leading-relaxed pt-1">
+              {isSuspended
+                ? 'Your business account has been suspended by an administrator. CRM access is disabled.'
+                : isRejected
+                ? 'Your business verification was declined by the administrator.'
+                : 'Your business registration is pending review. Your dashboard will unlock automatically once approved.'}
+            </p>
+          </div>
+
+          {isRejected && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-left space-y-1">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                Rejection reason
+              </span>
+              <p className="text-xs text-rose-900 leading-relaxed">
+                {business?.rejectionReason || 'No specific reason provided.'}
+              </p>
+            </div>
+          )}
+
+          <div className="pt-2">
+            <button
+              onClick={() => signOut()}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-zinc-50/60 text-zinc-900 flex flex-col selection:bg-zinc-900 selection:text-white">
@@ -4513,9 +4643,10 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   onClick={handleConfirmSuggestedFollowup}
-                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-zinc-950 text-xs font-bold cursor-pointer shadow-xs"
+                  disabled={fupActionLoading}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-zinc-950 text-xs font-bold disabled:opacity-50 cursor-pointer shadow-xs"
                 >
-                  Confirm & Schedule
+                  {fupActionLoading ? 'Saving...' : 'Confirm & Schedule'}
                 </button>
               </div>
             </motion.div>

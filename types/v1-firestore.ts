@@ -45,6 +45,7 @@ export interface BUSINESS {
   ownerName: string;
   businessType: string;
   verificationStatus: BusinessVerificationStatus;
+  rejectionReason?: string | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   // Optional profile metadata for tenant context
