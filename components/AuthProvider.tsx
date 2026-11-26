@@ -20,7 +20,7 @@ interface AuthContextType {
   loading: boolean;
   isOnboarded: boolean;
   signOut: () => Promise<void>;
-  checkOnboarded: () => Promise<boolean>;
+  checkOnboarded: (uidOverride?: string) => Promise<boolean>;
   signInAsDemo: (name?: string, businessName?: string) => void;
   registerLocalAccount: (accountData: {
     name: string;
@@ -104,6 +104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!active) return;
 
       if (firebaseUser) {
+        if (active) setLoading(true);
         // Authenticated with real Firebase Auth
         if (typeof window !== 'undefined') {
           localStorage.removeItem(DEMO_STORAGE_KEY);
@@ -175,7 +176,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       router.push('/login');
     }
     // 2. Authenticated users with NO business profile must complete onboarding
-    else if (user && !isOnboarded && pathname !== '/onboarding' && pathname !== '/') {
+    else if (user && !isOnboarded && pathname !== '/onboarding' && pathname !== '/' && pathname !== '/register') {
       router.push('/onboarding');
     }
     // 3. Authenticated users with an existing business profile should be in the dashboard
@@ -196,12 +197,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     router.push('/login');
   };
 
-  const checkOnboarded = async (): Promise<boolean> => {
-    if (user && !user.isDemo) {
-      return await checkBusinessStatus(user.uid);
-    } else if (user?.isDemo) {
+  const checkOnboarded = async (uidOverride?: string): Promise<boolean> => {
+    if (user?.isDemo) {
       setIsOnboarded(true);
       return true;
+    }
+    const targetUid = uidOverride || user?.uid || auth.currentUser?.uid;
+    if (targetUid) {
+      return await checkBusinessStatus(targetUid);
     }
     return false;
   };

@@ -1619,7 +1619,7 @@ export default function DashboardPage() {
     .filter((i) => i.status === 'pending')
     .reduce((sum, i) => sum + i.amount, 0);
 
-  const activeClientsCount = customers.filter((c) => c.status === 'active' || c.status === 'lead').length;
+  const activeClientsCount = customers.filter((c) => !c.status || c.status === 'active' || c.status === 'lead').length;
   const scheduledAppointmentsCount = appointments.filter((a) => a.status === 'SCHEDULED').length;
   const pendingFollowupsCount = followups.filter((f) => f.status === 'PENDING').length;
   const activeTasksCount = tasks.filter((t) => t.status !== 'completed').length;
@@ -1635,7 +1635,7 @@ export default function DashboardPage() {
       (c.notes && c.notes.toLowerCase().includes(term));
     if (!matchesSearch) return false;
     if (statusFilter === 'all') return true;
-    return c.status === statusFilter;
+    return (c.status || 'active') === statusFilter;
   });
 
   const filteredServices = services.filter((s) => {
@@ -2394,7 +2394,7 @@ export default function DashboardPage() {
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-zinc-900">{cust.name}</span>
                           <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-800">
-                            {cust.status}
+                            {cust.status || 'active'}
                           </span>
                         </div>
                         {cust.company && (

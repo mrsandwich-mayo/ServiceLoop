@@ -130,7 +130,7 @@ export default function RegisterPage() {
 
       await setDoc(doc(db, 'businesses', registeredUser.uid), sanitizedData);
 
-      await checkOnboarded();
+      await checkOnboarded(registeredUser.uid);
       router.push('/dashboard');
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Registration failed';
@@ -214,7 +214,7 @@ export default function RegisterPage() {
         handleFirestoreError(fsErr, OperationType.CREATE, docPath);
       }
 
-      await checkOnboarded();
+      await checkOnboarded(user.uid);
       router.push('/dashboard');
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Google sign up failed';

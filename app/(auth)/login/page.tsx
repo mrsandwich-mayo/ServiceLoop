@@ -2,8 +2,7 @@
 
 import { useState } from 'react';
 import { signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db, googleProvider } from '@/lib/firebase';
+import { auth, googleProvider } from '@/lib/firebase';
 import { useAuth } from '@/hooks/useAuth';
 import { Logo } from '@/components/Logo';
 import Link from 'next/link';
@@ -38,13 +37,9 @@ export default function LoginPage() {
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
       const user = userCredential.user;
 
-      // Check if business profile exists for this authenticated UID
-      const docRef = doc(db, 'businesses', user.uid);
-      const snap = await getDoc(docRef);
+      const onboarded = await checkOnboarded(user.uid);
 
-      await checkOnboarded();
-
-      if (snap.exists()) {
+      if (onboarded) {
         router.push('/dashboard');
       } else {
         router.push('/onboarding');
@@ -93,12 +88,9 @@ export default function LoginPage() {
       const res = await signInWithPopup(auth, googleProvider);
       const user = res.user;
 
-      const docRef = doc(db, 'businesses', user.uid);
-      const snap = await getDoc(docRef);
+      const onboarded = await checkOnboarded(user.uid);
 
-      await checkOnboarded();
-
-      if (snap.exists()) {
+      if (onboarded) {
         router.push('/dashboard');
       } else {
         router.push('/onboarding');
