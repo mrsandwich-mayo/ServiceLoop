@@ -25,7 +25,8 @@ import {
   Pencil,
   CalendarCheck,
   CalendarDays,
-  AlertCircle
+  AlertCircle,
+  History
 } from 'lucide-react';
 import { doc, onSnapshot, updateDoc, serverTimestamp, collection, query, where, Timestamp } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
@@ -357,6 +358,7 @@ export default function DashboardPage() {
   const [editCustNotes, setEditCustNotes] = useState('');
   const [custActionLoading, setCustActionLoading] = useState(false);
   const [custModalError, setCustModalError] = useState<string | null>(null);
+  const [historyCustomer, setHistoryCustomer] = useState<CustomerRecord | null>(null);
 
   // 2. Add / Edit Service
   const [newServName, setNewServName] = useState('');
@@ -1642,9 +1644,20 @@ export default function DashboardPage() {
     .filter((i) => i.status === 'pending')
     .reduce((sum, i) => sum + i.amount, 0);
 
+  const nowLocal = new Date();
+  const todayLocalStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+
+  const todaysAppointments = appointments
+    .filter((a) => a.appointmentDate === todayLocalStr && a.status === 'SCHEDULED')
+    .sort((a, b) => (a.appointmentTime || '').localeCompare(b.appointmentTime || ''));
+
+  const dueFollowups = followups
+    .filter((f) => f.status === 'PENDING' && Boolean(f.scheduledDate) && f.scheduledDate <= todayLocalStr)
+    .sort((a, b) => (a.scheduledDate || '').localeCompare(b.scheduledDate || ''));
+
   const activeClientsCount = customers.filter((c) => !c.status || c.status === 'active' || c.status === 'lead').length;
-  const scheduledAppointmentsCount = appointments.filter((a) => a.status === 'SCHEDULED').length;
-  const pendingFollowupsCount = followups.filter((f) => f.status === 'PENDING').length;
+  const scheduledAppointmentsCount = todaysAppointments.length;
+  const pendingFollowupsCount = dueFollowups.length;
   const activeTasksCount = tasks.filter((t) => t.status !== 'completed').length;
 
   // Filtered lists (strictly defensive against undefined strings)
@@ -2181,7 +2194,7 @@ export default function DashboardPage() {
                   {scheduledAppointmentsCount}
                 </div>
                 <div className="mt-1.5 text-xs text-zinc-500 font-medium">
-                  Total in CRM: {appointments.length}
+                  Today ({todayLocalStr}) · Total in CRM: {appointments.length}
                 </div>
               </div>
 
@@ -2196,7 +2209,7 @@ export default function DashboardPage() {
                   {pendingFollowupsCount}
                 </div>
                 <div className="mt-1.5 text-xs text-amber-800 font-semibold">
-                  Pending service reviews & check-ins
+                  Due today or overdue · Total in CRM: {followups.length}
                 </div>
               </div>
 
@@ -2299,17 +2312,13 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="space-y-3 flex-1">
-                    {appointments.slice(0, 4).map((apt) => {
+                    {todaysAppointments.map((apt) => {
                       const cust = customers.find((c) => c.id === apt.customerId);
                       const serv = services.find((s) => s.id === apt.serviceId);
                       return (
                         <div
                           key={apt.id}
-                          className={`p-4 rounded-2xl border transition-all ${
-                            apt.status === 'COMPLETED'
-                              ? 'bg-zinc-50/80 border-zinc-200 opacity-60'
-                              : 'bg-white border-zinc-200 hover:border-zinc-400 shadow-2xs'
-                          }`}
+                          className="p-4 rounded-2xl border transition-all bg-white border-zinc-200 hover:border-zinc-400 shadow-2xs"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div>
@@ -2322,17 +2331,7 @@ export default function DashboardPage() {
                                 {apt.endTime ? ` - ${apt.endTime}` : ''}
                               </div>
                             </div>
-                            <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
-                                apt.status === 'COMPLETED'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : apt.status === 'CANCELLED'
-                                  ? 'bg-red-100 text-red-800'
-                                  : apt.status === 'NO_SHOW'
-                                  ? 'bg-zinc-100 text-zinc-700'
-                                  : 'bg-blue-100 text-blue-800'
-                              }`}
-                            >
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-blue-100 text-blue-800">
                               {apt.status}
                             </span>
                           </div>
@@ -2343,9 +2342,9 @@ export default function DashboardPage() {
                       );
                     })}
 
-                    {appointments.length === 0 && (
+                    {todaysAppointments.length === 0 && (
                       <div className="text-center py-8 text-xs text-zinc-400">
-                        No appointments scheduled. Click Add to book one.
+                        No scheduled appointments for today.
                       </div>
                     )}
                   </div>
@@ -2370,22 +2369,30 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="space-y-3 flex-1">
-                    {followups.slice(0, 4).map((fup) => {
+                    {dueFollowups.map((fup) => {
                       const cust = customers.find((c) => c.id === fup.customerId);
                       const linkedApt = appointments.find((a) => a.id === fup.appointmentId);
+                      const isOverdue = fup.scheduledDate < todayLocalStr;
                       return (
                         <div
                           key={fup.id}
-                          className={`p-4 rounded-2xl border transition-all ${
-                            fup.status === 'COMPLETED'
-                              ? 'bg-zinc-50/80 border-zinc-200 opacity-60'
-                              : 'bg-white border-zinc-200 hover:border-zinc-400 shadow-2xs'
+                          className={`p-4 rounded-2xl border transition-all bg-white shadow-2xs ${
+                            isOverdue
+                              ? 'border-red-200 hover:border-red-400'
+                              : 'border-zinc-200 hover:border-zinc-400'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div>
-                              <div className="text-xs font-bold text-zinc-900">{cust?.name || 'Client'}</div>
-                              <div className="text-[11px] text-zinc-500 mt-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold text-zinc-900">{cust?.name || 'Client'}</span>
+                                {isOverdue && (
+                                  <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-extrabold uppercase tracking-wider">
+                                    OVERDUE
+                                  </span>
+                                )}
+                              </div>
+                              <div className={`text-[11px] mt-0.5 ${isOverdue ? 'text-red-700 font-semibold' : 'text-zinc-500'}`}>
                                 Due: {fup.scheduledDate}
                               </div>
                               {linkedApt && (
@@ -2398,15 +2405,11 @@ export default function DashboardPage() {
                               onClick={() =>
                                 handleStatusChangeFollowUp(
                                   fup,
-                                  fup.status === 'COMPLETED' ? 'PENDING' : 'COMPLETED'
+                                  'COMPLETED'
                                 )
                               }
-                              className={`p-1.5 rounded-lg text-xs cursor-pointer ${
-                                fup.status === 'COMPLETED'
-                                  ? 'bg-green-100 text-green-800'
-                                  : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'
-                              }`}
-                              title="Toggle status"
+                              className="p-1.5 rounded-lg text-xs cursor-pointer bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
+                              title="Mark as completed"
                             >
                               <CheckCircle2 className="w-4 h-4" />
                             </button>
@@ -2437,9 +2440,9 @@ export default function DashboardPage() {
                       );
                     })}
 
-                    {followups.length === 0 && (
+                    {dueFollowups.length === 0 && (
                       <div className="text-center py-8 text-xs text-zinc-400">
-                        No follow-ups scheduled. Click Add to schedule one.
+                        No follow-ups due today or overdue.
                       </div>
                     )}
                   </div>
@@ -2645,10 +2648,22 @@ export default function DashboardPage() {
                       </div>
                     </div>
 
-                    <div className="mt-5 pt-3 border-t border-zinc-100 flex items-center justify-between">
-                      <span className="text-xs font-bold text-zinc-950">
-                        {c.totalValue ? `Value: ₹${c.totalValue.toLocaleString('en-IN')}` : 'Client Profile'}
-                      </span>
+                    <div className="mt-5 pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {c.totalValue ? (
+                          <span className="text-xs font-bold text-zinc-950">
+                            Value: ₹{c.totalValue.toLocaleString('en-IN')}
+                          </span>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => setHistoryCustomer(c)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          <span>View History</span>
+                        </button>
+                      </div>
 
                       <div className="flex items-center gap-1.5">
                         {c.phone && (
@@ -4854,6 +4869,155 @@ export default function DashboardPage() {
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL 5: CUSTOMER HISTORY */}
+      <AnimatePresence>
+        {historyCustomer && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-3xl p-6 sm:p-8 max-w-2xl w-full max-h-[85vh] overflow-y-auto shadow-2xl border border-zinc-200"
+            >
+              <div className="flex items-center justify-between mb-5 pb-3 border-b border-zinc-100">
+                <div className="flex items-center gap-2.5">
+                  <History className="w-5 h-5 text-indigo-600" />
+                  <div>
+                    <h3 className="font-bold text-lg text-zinc-950">{historyCustomer.name} — Service History</h3>
+                    {historyCustomer.phone && (
+                      <p className="text-xs text-zinc-500 font-mono">{historyCustomer.phone}</p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHistoryCustomer(null)}
+                  className="p-1.5 rounded-lg hover:bg-zinc-100 text-zinc-400 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {(() => {
+                const custAppointments = appointments
+                  .filter((a) => a.customerId === historyCustomer.id)
+                  .sort((a, b) =>
+                    `${b.appointmentDate} ${b.appointmentTime}`.localeCompare(
+                      `${a.appointmentDate} ${a.appointmentTime}`
+                    )
+                  );
+                const custFollowups = followups
+                  .filter((f) => f.customerId === historyCustomer.id)
+                  .sort((a, b) => (b.scheduledDate || '').localeCompare(a.scheduledDate || ''));
+
+                return (
+                  <div className="space-y-6">
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-3">
+                        Appointments ({custAppointments.length})
+                      </h4>
+                      {custAppointments.length === 0 ? (
+                        <p className="text-xs text-zinc-400 bg-zinc-50 rounded-2xl p-4 border border-zinc-200/70">
+                          No appointments recorded for this customer.
+                        </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {custAppointments.map((apt) => {
+                            const serv = services.find((s) => s.id === apt.serviceId);
+                            return (
+                              <div
+                                key={apt.id}
+                                className="p-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                              >
+                                <div>
+                                  <div className="text-xs font-bold text-zinc-900">
+                                    {serv?.serviceName || 'Custom Service'}
+                                  </div>
+                                  <div className="text-[11px] text-zinc-600 mt-0.5">
+                                    {apt.appointmentDate} · {apt.appointmentTime}
+                                    {apt.endTime ? ` - ${apt.endTime}` : ''}
+                                  </div>
+                                  {apt.notes && (
+                                    <p className="text-[11px] text-zinc-500 mt-1">{apt.notes}</p>
+                                  )}
+                                </div>
+                                <span
+                                  className={`self-start sm:self-center px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
+                                    apt.status === 'COMPLETED'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : apt.status === 'CANCELLED'
+                                      ? 'bg-red-100 text-red-800'
+                                      : apt.status === 'NO_SHOW'
+                                      ? 'bg-zinc-200 text-zinc-700'
+                                      : 'bg-blue-100 text-blue-800'
+                                  }`}
+                                >
+                                  {apt.status}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-3">
+                        Follow-ups ({custFollowups.length})
+                      </h4>
+                      {custFollowups.length === 0 ? (
+                        <p className="text-xs text-zinc-400 bg-zinc-50 rounded-2xl p-4 border border-zinc-200/70">
+                          No follow-ups recorded for this customer.
+                        </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {custFollowups.map((fup) => (
+                            <div
+                              key={fup.id}
+                              className="p-3.5 rounded-2xl border border-zinc-200 bg-zinc-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                            >
+                              <div>
+                                <div className="text-xs font-bold text-zinc-900">
+                                  Scheduled: {fup.scheduledDate}
+                                </div>
+                                {fup.notes && (
+                                  <p className="text-[11px] text-zinc-600 mt-0.5">{fup.notes}</p>
+                                )}
+                              </div>
+                              <span
+                                className={`self-start sm:self-center px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
+                                  fup.status === 'COMPLETED'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : fup.status === 'CANCELLED'
+                                    ? 'bg-red-100 text-red-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {fup.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="mt-6 pt-3 border-t border-zinc-100 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setHistoryCustomer(null)}
+                  className="px-5 py-2 rounded-xl bg-zinc-900 text-white text-xs font-bold hover:bg-zinc-800 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
             </motion.div>
           </div>
         )}
