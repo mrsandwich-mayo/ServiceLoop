@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAdminAuth } from '@/hooks/useAdminAuth';
 import { PRIMARY_ADMIN_EMAIL } from '@/lib/adminAuth';
@@ -28,17 +28,17 @@ export default function AdminLoginPage() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
 
-  // Check URL params or incoming claim errors
-  useEffect(() => {
-    if (claimError) {
-      setError(claimError);
-    } else if (typeof window !== 'undefined') {
-      const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get('error') === 'unauthorized_claim') {
-        setError("Access denied: Your account is authenticated, but is missing the server-assigned 'admin: true' custom claim. Please contact the project administrator.");
-      }
-    }
-  }, [claimError]);
+  const urlError = useSyncExternalStore(
+    () => () => {},
+    () => new URLSearchParams(window.location.search).get('error'),
+    () => null
+  );
+
+  const shownError = loading || success ? '' :
+    error || claimError ||
+    (urlError === 'unauthorized_claim'
+      ? "Access denied: Your account is authenticated, but is missing the server-assigned 'admin: true' custom claim. Please contact the project administrator."
+      : '');
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,10 +154,10 @@ export default function AdminLoginPage() {
           </div>
         </div>
 
-        {error && (
+        {shownError && (
           <div className="mb-5 p-3 rounded-xl bg-rose-950/50 border border-rose-800/60 text-rose-300 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
-            <span>{error}</span>
+            <span>{shownError}</span>
           </div>
         )}
 
